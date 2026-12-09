@@ -12,6 +12,11 @@ WORKDIR /var/www/html
 COPY composer.json composer.lock ./
 COPY . .
 
+RUN mkdir -p storage/framework/cache \
+    storage/framework/sessions \
+    storage/framework/views \
+    bootstrap/cache
+
 RUN composer install --no-interaction --prefer-dist --optimize-autoloader
 
 EXPOSE 8000
