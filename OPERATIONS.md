@@ -88,3 +88,62 @@ gunzip -c /opt/cookiesuite/backups/cookiesuite_YYYY-MM-DD_HH-MM-SS.sql.gz \
 ## Bekannte Einschränkung
 
 Der SMTP-Versand funktioniert technisch. SPF, DKIM, DMARC und Reverse-DNS konnten ohne DNS-Zugriff nicht eingerichtet werden; deshalb können Nachrichten beim Empfänger im Spam landen.
+
+## Kubernetes-Server: Speicherproblem
+
+Auf dem Kubernetes-Server war die Root-Partition trotz einer 160-GB-Festplatte zu 76 % belegt:
+
+```text
+/dev/sda1  150G  110G  35G  76% /
+```
+
+Die Untersuchung mit `du` zeigte, dass `/srv` etwa 101 GB belegte. Ursache war:
+
+```text
+/srv/big-empty-file
+```
+
+Die Datei war 100 GB groß. Zur Prüfung wurden die ersten Bytes mit `hexdump` und anschließend die gesamte Datei mit `cmp` gegen `/dev/zero` verglichen. `cmp` meldete zwar Rückgabecode 1, aber nur wegen des Dateiende-Vergleichs mit der unendlichen Gerätedatei `/dev/zero`:
+
+```text
+EOF on /srv/big-empty-file after byte 107374182400
+```
+
+Bis zum Dateiende gab es keine Abweichung; die Datei bestand vollständig aus Nullbytes und enthielt keine Nutzdaten. Sie wurde daher nicht gelöscht, sondern auf 0 Bytes gekürzt:
+
+```bash
+sudo truncate -s 0 /srv/big-empty-file
+```
+
+Ergebnis:
+
+```text
+/dev/sda1  150G  9.1G  135G  7% /
+```
+
+## `faulty-app` auf Kubernetes
+
+Die von der Entwicklung abgelegte Anwendung lag unter `/root/faulty-app`. Die Service-Definition war korrekt, in den übrigen Manifests wurden jedoch drei Fehler gefunden:
+
+1. Die ConfigMap hieß `faulthy-configmap`, während das Deployment `faulty-configmap` referenzierte.
+2. Das Container-Image war als `nginx:alpin` geschrieben; korrekt ist `nginx:alpine`.
+3. Die Liveness-Probe prüfte `/o`; der Nginx-Standardpfad ist `/`.
+
+Vorgesehene Korrekturen:
+
+```bash
+sudo sed -i 's/faulthy-configmap/faulty-configmap/g' /root/faulty-app/configmap.yaml
+sudo sed -i 's/nginx:alpin/nginx:alpine/g' /root/faulty-app/deployment.yaml
+sudo sed -i 's|path: /o|path: /|' /root/faulty-app/deployment.yaml
+```
+
+Anschließend werden ConfigMap, Deployment und Service erneut angewendet und der Rollout geprüft:
+
+```bash
+kubectl apply -f /root/faulty-app/configmap.yaml
+kubectl apply -f /root/faulty-app/deployment.yaml
+kubectl apply -f /root/faulty-app/service.yaml
+kubectl rollout status deployment/faulty-app
+```
+
+Der Rollout wurde erfolgreich abgeschlossen. Der Pod läuft mit `1/1 Running`; der Service `faulty-service` ist als interner `ClusterIP`-Service auf Port 80 vorhanden.
